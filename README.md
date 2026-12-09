@@ -68,9 +68,10 @@ Estructura binaria unificada del contenedor .kvlt (v2):
 
 ---
 
-## Blindaje de Seguridad y Mitigaciones CVE (v1.1.0)
+## Blindaje de Seguridad y Mitigaciones CVE (v1.1.1)
 
-KVault Desktop v1.1.0 incorpora defensas en profundidad auditadas contra vulnerabilidades del runtime Node.js / Electron y vectores locales:
+KVault Desktop v1.1.1 incorpora defensas en profundidad auditadas contra vulnerabilidades del runtime Node.js / Electron y vectores locales:
+- **Validación Estricta de Transiciones DFA y Respaldo Automático `.kvlt.bak`**: Al salir de `DFA (Pass + Key)` hacia `Contraseña` o `Llave Física`, KVault exige obligatoriamente definir y confirmar la contraseña maestra (impidiendo re-cifrar accidentalmente con la clave compuesta HMAC) y genera automáticamente un respaldo `<archivo>.kvlt.bak` antes de sobrescribir.
 - **Mitigación `CVE-2026-106074` (Entropía de UUID en Snapshots V8)**: Todas las llamadas a `crypto.randomUUID({ disableEntropyCache: true })` deshabilitan explícitamente el caché de entropía de arranque y los secretos/nonces utilizan `crypto.randomBytes()` directo sobre el CSPRNG del sistema operativo.
 - **Mitigación `CVE-2026-105482` y Sanitización de `shell.openExternal`**: El validador `validateAndSanitizeExternalUrl` bloquea bytes NUL (`\0`), caracteres de control y cualquier esquema distinto de `https://` o `http://` (`file://`, `smb://`, `ms-msdt:`, `search-ms:`, `javascript:`).
 - **Aislamiento contra `CVE-2026-111497` (Brotli), `CVE-2026-105483` y `CVE-2026-106069` (TLS)**: KVault opera 100% offline sin llamadas `fetch`/`http`/`tls` ni descompresión Brotli, e impone límites estrictos `maxOutputLength` en `zlib.inflateRawSync` y `zlib.gunzipSync` contra bombas de descompresión (*Zip Bombs*).
@@ -176,15 +177,15 @@ kvault-desktop/
 
 ## Descarga, Instalación y Compilación
 
-### Ejecutables Precompilados (Release v1.1.0 — Windows & Debian/Ubuntu/Mint)
-Disponibles directamente en la sección [**Releases v1.1.0**](https://github.com/EVL87/kvault-desktop/releases/tag/v1.1.0):
+### Ejecutables Precompilados (Release v1.1.1 — Windows & Debian/Ubuntu/Mint)
+Disponibles directamente en la sección [**Releases v1.1.1**](https://github.com/EVL87/kvault-desktop/releases/tag/v1.1.1):
 - **Windows 10 / 11 (x64)**:
-  - **`KVault-Desktop-Setup-1.1.0.exe`**: Instalador NSIS (crea accesos directos y asocia automáticamente los archivos `.kvlt` con el icono oficial).
-  - **`KVault-Desktop-Portable-1.1.0.exe`**: Ejecutable portable autónomo de un solo archivo.
+  - **`KVault-Desktop-Setup-1.1.1.exe`**: Instalador NSIS (crea accesos directos y asocia automáticamente los archivos `.kvlt` con el icono oficial).
+  - **`KVault-Desktop-Portable-1.1.1.exe`**: Ejecutable portable autónomo de un solo archivo.
 - **Debian / Ubuntu / Linux Mint / Pop!_OS / Kali (amd64)**:
-  - **`kvault-desktop_1.1.0_amd64.deb`**: Paquete oficial `.deb` (incluye perfil AppArmor para Ubuntu 24.04+ / Mint 22+, asociación MIME `.kvlt` e integración con `libsecret` y `libfido2`).
+  - **`kvault-desktop_1.1.1_amd64.deb`**: Paquete oficial `.deb` (incluye perfil AppArmor para Ubuntu 24.04+ / Mint 22+, asociación MIME `.kvlt` e integración con `libsecret` y `libfido2`).
   ```bash
-  sudo apt install ./kvault-desktop_1.1.0_amd64.deb
+  sudo apt install ./kvault-desktop_1.1.1_amd64.deb
   ```
 
 ### Desarrollo y Compilación Desde Código Fuente

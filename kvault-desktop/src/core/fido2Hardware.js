@@ -477,6 +477,113 @@ function removeLegacyHardwareSlotFile(vaultFilePath) {
   return false;
 }
 
+const VALID_AUTH_MODES = new Set(['password_only', 'hardware_passwordless', 'hardware_2fa']);
+
+/**
+ * Valida y resuelve la contraseña efectiva que debe usarse al cambiar entre modos de autenticación
+ * (`password_only`, `hardware_passwordless`, `hardware_2fa`), evitando perder el acceso si proviene de `hardware_2fa`.
+ */
+function resolveAuthModeTransition({
+  previousAuthMode,
+  targetAuthMode,
+  newMasterPassword,
+  confirmMasterPassword,
+  currentEffectivePassword,
+}) {
+  const prev = previousAuthMode || 'password_only';
+  if (!VALID_AUTH_MODES.has(targetAuthMode)) {
+    throw new Error(`Modo de autenticación no soportado: ${targetAuthMode}`);
+  }
+
+  const pwd = typeof newMasterPassword === 'string' ? newMasterPassword : '';
+  if (pwd.length > 0 && pwd.length < 4) {
+    throw new Error('La contraseña maestra debe tener al menos 4 caracteres.');
+  }
+  if (
+    pwd.length >= 4 &&
+    confirmMasterPassword !== undefined &&
+    confirmMasterPassword !== null &&
+    pwd !== String(confirmMasterPassword)
+  ) {
+    throw new Error('La confirmación de contraseña maestra no coincide.');
+  }
+
+  if (targetAuthMode === 'hardware_2fa') {
+    if (pwd.length < 4) {
+      throw new Error('Ingrese una contraseña maestra (mínimo 4 caracteres) para activar DFA (Pass + Key).');
+    }
+    return {
+      effectivePassword: pwd,
+      passwordChanged: true,
+      requiresHardwareEnroll: true,
+    };
+  }
+
+  if (prev === 'hardware_2fa') {
+    if (pwd.length < 4) {
+      throw new Error(
+        'Al salir de DFA (Pass + Key) debe ingresar una contraseña maestra (mínimo 4 caracteres); no se puede dejar vacía.'
+      );
+    }
+    return {
+      effectivePassword: pwd,
+      passwordChanged: true,
+      requiresHardwareEnroll: targetAuthMode === 'hardware_passwordless',
+    };
+  }
+
+  if (prev === 'password_only' && targetAuthMode === 'password_only') {
+    if (pwd.length < 4) {
+      throw new Error(
+        'La bóveda ya está en modo Contraseña. Ingrese una nueva contraseña maestra (mínimo 4 caracteres) si desea cambiarla.'
+      );
+    }
+    return {
+      effectivePassword: pwd,
+      passwordChanged: true,
+      requiresHardwareEnroll: false,
+    };
+  }
+
+  if (pwd.length >= 4) {
+    return {
+      effectivePassword: pwd,
+      passwordChanged: true,
+      requiresHardwareEnroll: targetAuthMode === 'hardware_passwordless',
+    };
+  }
+
+  if (typeof currentEffectivePassword !== 'string' || currentEffectivePassword.length < 4) {
+    throw new Error('No hay una contraseña maestra válida en sesión; ingrese una nueva contraseña maestra.');
+  }
+
+  return {
+    effectivePassword: currentEffectivePassword,
+    passwordChanged: false,
+    requiresHardwareEnroll: targetAuthMode === 'hardware_passwordless',
+  };
+}
+
+/**
+ * Crea un respaldo automático `.bak` del archivo `.kvlt` antes de re-cifrar por cambio de autenticación.
+ */
+function createVaultAuthBackup(vaultFilePath) {
+  if (!vaultFilePath) return null;
+  const resolved = path.resolve(vaultFilePath);
+  if (!fs.existsSync(resolved)) return null;
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) return null;
+
+  const backupPath = `${resolved}.bak`;
+  fs.copyFileSync(resolved, backupPath);
+  try {
+    fs.chmodSync(backupPath, 0o600);
+  } catch {
+    // Windows u otros FS sin soporte POSIX chmod completo
+  }
+  return backupPath;
+}
+
 module.exports = {
   RP_ID,
   parseCoseP256PublicKeyFromAuthData,
@@ -488,4 +595,6 @@ module.exports = {
   challengeHardwareKey,
   loadHardwareSlotForVault,
   removeLegacyHardwareSlotFile,
+  resolveAuthModeTransition,
+  createVaultAuthBackup,
 };

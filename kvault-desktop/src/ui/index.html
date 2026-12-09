@@ -493,11 +493,17 @@
               <option value="hardware_passwordless">Llave Física</option>
               <option value="hardware_2fa">DFA (Pass + Key)</option>
             </select>
+            <div id="hwModeHint" style="font-size: 11px; color: var(--text-secondary); margin-top: 4px; line-height: 1.35;"></div>
           </div>
 
           <div class="form-row">
-            <label>Contraseña Maestra</label>
+            <label id="hwCurrentPwdLabel">Contraseña Maestra</label>
             <input id="hwCurrentPwdInput" type="password" placeholder="Contraseña..." />
+          </div>
+
+          <div id="hwConfirmPwdRow" class="form-row hidden">
+            <label>Confirmar Contraseña Maestra</label>
+            <input id="hwConfirmPwdInput" type="password" placeholder="Repita la contraseña..." />
           </div>
         </div>
         <div class="modal-footer">

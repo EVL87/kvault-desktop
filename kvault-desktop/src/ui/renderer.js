@@ -94,7 +94,11 @@
   const hardwareForm = document.getElementById('hardwareForm');
   const hwStatusBadge = document.getElementById('hwStatusBadge');
   const hwAuthModeSelect = document.getElementById('hwAuthModeSelect');
+  const hwModeHint = document.getElementById('hwModeHint');
+  const hwCurrentPwdLabel = document.getElementById('hwCurrentPwdLabel');
   const hwCurrentPwdInput = document.getElementById('hwCurrentPwdInput');
+  const hwConfirmPwdRow = document.getElementById('hwConfirmPwdRow');
+  const hwConfirmPwdInput = document.getElementById('hwConfirmPwdInput');
   const shortcutsModal = document.getElementById('shortcutsModal');
 
   function showToast(msg) {
@@ -839,9 +843,60 @@
   // MODAL CONFIGURACIÓN DE LLAVE FÍSICA (FIDO2 / FLIPPER ZERO U2F)
   // ==========================================================================
 
+  function updateHardwareModalFields() {
+    const prevMode = appState.hardwareSlot?.enabled ? appState.hardwareSlot.authMode : 'password_only';
+    const targetMode = hwAuthModeSelect.value;
+    const pwdRequired =
+      targetMode === 'hardware_2fa' ||
+      prevMode === 'hardware_2fa' ||
+      (prevMode === 'password_only' && targetMode === 'password_only');
+    const hasTypedPwd = hwCurrentPwdInput.value.length > 0;
+    const showConfirm = pwdRequired || hasTypedPwd;
+
+    hwCurrentPwdInput.required = pwdRequired;
+    if (hwConfirmPwdRow) {
+      hwConfirmPwdRow.classList.toggle('hidden', !showConfirm);
+    }
+    if (hwConfirmPwdInput) {
+      hwConfirmPwdInput.required = showConfirm;
+    }
+
+    if (hwCurrentPwdLabel) {
+      if (targetMode === 'hardware_2fa') {
+        hwCurrentPwdLabel.textContent = 'Contraseña Maestra (Obligatoria para DFA)';
+      } else if (prevMode === 'hardware_2fa') {
+        hwCurrentPwdLabel.textContent = 'Nueva Contraseña Maestra (Obligatoria al salir de DFA)';
+      } else if (prevMode === 'password_only' && targetMode === 'password_only') {
+        hwCurrentPwdLabel.textContent = 'Nueva Contraseña Maestra (Obligatoria)';
+      } else {
+        hwCurrentPwdLabel.textContent = 'Contraseña Maestra (Opcional: dejar vacía para mantener la actual)';
+      }
+    }
+
+    if (hwModeHint) {
+      if (targetMode === 'hardware_2fa') {
+        hwModeHint.textContent =
+          'Combinará tu contraseña maestra con un secreto criptográfico en la llave física. Se creará un respaldo .bak antes de aplicar.';
+      } else if (prevMode === 'hardware_2fa') {
+        hwModeHint.textContent =
+          'Obligatorio: al salir de DFA debes definir la contraseña maestra con la que abrirá la bóveda (respaldo .bak automático).';
+      } else if (prevMode === 'hardware_passwordless' && targetMode === 'password_only') {
+        hwModeHint.textContent =
+          'Puedes definir una nueva contraseña o dejarla vacía para conservar tu contraseña de respaldo actual (respaldo .bak automático).';
+      } else if (targetMode === 'hardware_passwordless') {
+        hwModeHint.textContent =
+          'Permitirá abrir con toque físico en la llave o con tu contraseña de respaldo (respaldo .bak automático).';
+      } else {
+        hwModeHint.textContent =
+          'Ingresa una nueva contraseña maestra (mínimo 4 caracteres) para rotar el cifrado de la bóveda (respaldo .bak automático).';
+      }
+    }
+  }
+
   function openHardwareModal() {
     const hw = appState.hardwareSlot || { enabled: false, authMode: 'password_only' };
     hwCurrentPwdInput.value = '';
+    if (hwConfirmPwdInput) hwConfirmPwdInput.value = '';
     if (hw.enabled) {
       hwStatusBadge.className = 'badge badge-ok';
       hwStatusBadge.textContent = hw.authMode === 'hardware_2fa' ? 'DFA (Pass + Key)' : 'Llave Física';
@@ -851,8 +906,12 @@
       hwStatusBadge.textContent = 'Contraseña';
       hwAuthModeSelect.value = 'hardware_2fa';
     }
+    updateHardwareModalFields();
     hardwareModal.classList.remove('hidden');
   }
+
+  hwAuthModeSelect.addEventListener('change', updateHardwareModalFields);
+  hwCurrentPwdInput.addEventListener('input', updateHardwareModalFields);
 
   document.getElementById('btnOpenHardwareModal').addEventListener('click', openHardwareModal);
   const closeHwModal = () => hardwareModal.classList.add('hidden');
@@ -869,21 +928,43 @@
     try {
       const authMode = hwAuthModeSelect.value;
       const currentMasterPassword = hwCurrentPwdInput.value;
-      showToast('Esperando llave física...');
+      const confirmMasterPassword = hwConfirmPwdInput ? hwConfirmPwdInput.value : '';
+      const prevMode = appState.hardwareSlot?.enabled ? appState.hardwareSlot.authMode : 'password_only';
+      const pwdRequired =
+        authMode === 'hardware_2fa' ||
+        prevMode === 'hardware_2fa' ||
+        (prevMode === 'password_only' && authMode === 'password_only');
+
+      if (pwdRequired && currentMasterPassword.length < 4) {
+        showToast('Error: Ingrese una contraseña maestra válida (mínimo 4 caracteres).');
+        return;
+      }
+      if ((pwdRequired || currentMasterPassword.length > 0) && currentMasterPassword !== confirmMasterPassword) {
+        showToast('Error: La confirmación de contraseña maestra no coincide.');
+        return;
+      }
+
+      showToast(
+        authMode === 'password_only'
+          ? 'Re-cifrando bóveda y creando respaldo .bak...'
+          : 'Esperando llave física...'
+      );
       const state = await api.configureHardwareKey({
         authMode,
         currentMasterPassword,
+        confirmMasterPassword,
       });
       hwCurrentPwdInput.value = '';
+      if (hwConfirmPwdInput) hwConfirmPwdInput.value = '';
       closeHwModal();
       applyState(state);
-      showToast(
+      const modeLabel =
         authMode === 'password_only'
           ? 'Modo actualizado: Contraseña'
           : authMode === 'hardware_2fa'
           ? 'Modo actualizado: DFA (Pass + Key)'
-          : 'Modo actualizado: Llave Física'
-      );
+          : 'Modo actualizado: Llave Física';
+      showToast(state.backupPath ? `${modeLabel} (respaldo .bak creado)` : modeLabel);
     } catch (err) {
       showToast(`Error: ${err.message}`);
     }

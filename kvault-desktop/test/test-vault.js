@@ -26,6 +26,8 @@ const {
   wrapSecretForHardwareSlot,
   unwrapSecretFromHardwareSlot,
   combinePasswordAndHardwareFactor,
+  resolveAuthModeTransition,
+  createVaultAuthBackup,
 } = require('../src/core/fido2Hardware');
 const {
   validateAndSanitizeExternalUrl,
@@ -361,7 +363,134 @@ console.log('===================================================================
     const u2 = crypto.randomUUID({ disableEntropyCache: true });
     assert.notEqual(u1, u2);
 
-    console.log('[OK] 7/7 Auditoría de Seguridad y CVEs: Mitigaciones CVE-2026-*, SHA-256 PS1, Anti-ZipBomb, Anti-Scrypt-DoS, URL Sanitizer y FIDO2 signCount verificados.');
+    // 7.8 Regresión crítica: transición de autenticación DFA (hardware_2fa) -> Contraseña / Llave Física y respaldo .bak
+    assert.throws(
+      () =>
+        resolveAuthModeTransition({
+          previousAuthMode: 'hardware_2fa',
+          targetAuthMode: 'password_only',
+          newMasterPassword: '',
+          confirmMasterPassword: '',
+          currentEffectivePassword: 'hmac-64-chars-should-never-be-reused-without-user-password',
+        }),
+      /salir de DFA|no se puede dejar vacía/i,
+      'Debe rechazar salir de DFA hacia Solo Contraseña sin ingresar una contraseña maestra'
+    );
+    assert.throws(
+      () =>
+        resolveAuthModeTransition({
+          previousAuthMode: 'hardware_2fa',
+          targetAuthMode: 'hardware_passwordless',
+          newMasterPassword: '',
+          confirmMasterPassword: '',
+          currentEffectivePassword: 'hmac-64-chars-should-never-be-reused-without-user-password',
+        }),
+      /salir de DFA|no se puede dejar vacía/i,
+      'Debe rechazar salir de DFA hacia Llave Física sin ingresar una contraseña maestra'
+    );
+    assert.throws(
+      () =>
+        resolveAuthModeTransition({
+          previousAuthMode: 'hardware_2fa',
+          targetAuthMode: 'password_only',
+          newMasterPassword: 'abc',
+          confirmMasterPassword: 'abc',
+          currentEffectivePassword: 'hmac',
+        }),
+      /al menos 4 caracteres/i,
+      'Debe rechazar contraseñas maestras menores de 4 caracteres'
+    );
+    assert.throws(
+      () =>
+        resolveAuthModeTransition({
+          previousAuthMode: 'hardware_2fa',
+          targetAuthMode: 'password_only',
+          newMasterPassword: 'Clave1234',
+          confirmMasterPassword: 'Otra1234',
+          currentEffectivePassword: 'hmac',
+        }),
+      /confirmación de contraseña maestra no coincide/i,
+      'Debe rechazar confirmación de contraseña maestra distinta'
+    );
+    assert.throws(
+      () =>
+        resolveAuthModeTransition({
+          previousAuthMode: 'password_only',
+          targetAuthMode: 'password_only',
+          newMasterPassword: '',
+          confirmMasterPassword: '',
+          currentEffectivePassword: 'CurrentValidPassword123',
+        }),
+      /ya está en modo Contraseña/i,
+      'Debe rechazar aplicar Contraseña -> Contraseña con campo vacío'
+    );
+
+    const keepPasswordlessRes = resolveAuthModeTransition({
+      previousAuthMode: 'hardware_passwordless',
+      targetAuthMode: 'password_only',
+      newMasterPassword: '',
+      confirmMasterPassword: '',
+      currentEffectivePassword: 'BackupPasswordOriginal2026!',
+    });
+    assert.equal(keepPasswordlessRes.effectivePassword, 'BackupPasswordOriginal2026!');
+    assert.equal(keepPasswordlessRes.passwordChanged, false);
+
+    // Flujo completo en disco: hardware_2fa -> respaldo .bak -> password_only con nueva clave
+    const tmpAuthDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kvault-auth-transition-'));
+    try {
+      const vaultFile = path.join(tmpAuthDir, 'transicion.kvlt');
+      const hwFactorHex = crypto.randomBytes(32).toString('hex');
+      const initialEffective2fa = combinePasswordAndHardwareFactor('ClaveInicial2FA!', hwFactorHex);
+      const initialSlot = {
+        version: 1,
+        authMode: 'hardware_2fa',
+        deviceLabel: 'Yubico Test',
+        credentialIdB64: credId.toString('base64'),
+        publicKeySpkiB64: parsedCose.publicKeySpkiB64,
+        wrappedSecretB64: wrapped,
+      };
+      const testVaultData = {
+        meta: { name: 'AuthTransitionVault' },
+        groups: [{ id: 'g-1', parentId: null, name: 'Raíz' }],
+        entries: [{ id: 'e-1', groupId: 'g-1', title: 'Secret', password: 'ok' }],
+      };
+
+      saveVaultFileAtomic(vaultFile, testVaultData, initialEffective2fa, {
+        cipher: 'chacha20-poly1305',
+        hardwareSlot: initialSlot,
+      });
+
+      const backupPath = createVaultAuthBackup(vaultFile);
+      assert.equal(backupPath, `${vaultFile}.bak`);
+      assert.equal(fs.existsSync(backupPath), true);
+
+      const okTransition = resolveAuthModeTransition({
+        previousAuthMode: 'hardware_2fa',
+        targetAuthMode: 'password_only',
+        newMasterPassword: 'NuevaClaveSegura2026!',
+        confirmMasterPassword: 'NuevaClaveSegura2026!',
+        currentEffectivePassword: initialEffective2fa,
+      });
+      assert.equal(okTransition.effectivePassword, 'NuevaClaveSegura2026!');
+      assert.equal(okTransition.passwordChanged, true);
+
+      saveVaultFileAtomic(vaultFile, testVaultData, okTransition.effectivePassword, {
+        cipher: 'chacha20-poly1305',
+        hardwareSlot: null,
+      });
+
+      const backupLoaded = loadVaultFile(backupPath, initialEffective2fa);
+      assert.equal(backupLoaded.vault.meta.name, 'AuthTransitionVault');
+      assert.equal(backupLoaded.hardwareSlot.authMode, 'hardware_2fa');
+
+      const newLoaded = loadVaultFile(vaultFile, 'NuevaClaveSegura2026!');
+      assert.equal(newLoaded.vault.meta.name, 'AuthTransitionVault');
+      assert.equal(newLoaded.hardwareSlot, null);
+    } finally {
+      fs.rmSync(tmpAuthDir, { recursive: true, force: true });
+    }
+
+    console.log('[OK] 7/7 Auditoría de Seguridad y CVEs: Mitigaciones CVE-2026-*, SHA-256 PS1, Anti-ZipBomb, Anti-Scrypt-DoS, URL Sanitizer, FIDO2 signCount y transiciones DFA verificados.');
   }
 
   console.log('======================================================================');

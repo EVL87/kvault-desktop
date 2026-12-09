@@ -18,6 +18,8 @@ const {
   challengeHardwareKey,
   loadHardwareSlotForVault,
   removeLegacyHardwareSlotFile,
+  resolveAuthModeTransition,
+  createVaultAuthBackup,
 } = require('./core/fido2Hardware');
 const {
   serializeVaultToBuffer,
@@ -630,8 +632,21 @@ ipcMain.handle('vault:open-hardware', async (_evt, opts) => {
   return getPublicState();
 });
 
-ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, currentMasterPassword }) => {
+ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, currentMasterPassword, confirmMasterPassword }) => {
   if (!session.unlocked) throw new Error('Desbloquee la bóveda antes de configurar llaves físicas.');
+
+  const previousAuthMode = (session.hardwareSlot && session.hardwareSlot.authMode) || 'password_only';
+  const currentEffectivePwd = session.masterPasswordEnvelope
+    ? memoryGuard.unprotectToString(session.masterPasswordEnvelope)
+    : '';
+
+  const transition = resolveAuthModeTransition({
+    previousAuthMode,
+    targetAuthMode: authMode,
+    newMasterPassword: currentMasterPassword,
+    confirmMasterPassword,
+    currentEffectivePassword: currentEffectivePwd,
+  });
 
   if (!session.filePath) {
     const picked = await dialog.showSaveDialog(mainWindow, {
@@ -646,20 +661,18 @@ ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, curre
   }
 
   if (authMode === 'password_only') {
-    if (currentMasterPassword && currentMasterPassword.length >= 4) {
-      session.masterPasswordEnvelope = memoryGuard.protectString(currentMasterPassword);
-    }
+    const backupPath = createVaultAuthBackup(session.filePath);
+    session.masterPasswordEnvelope = memoryGuard.protectString(transition.effectivePassword);
     session.hardwareSlot = null;
     const payload = exportVaultPayloadForDisk();
-    const pwdPlain = memoryGuard.unprotectToString(session.masterPasswordEnvelope);
-    saveVaultFileAtomic(session.filePath, payload, pwdPlain, {
+    saveVaultFileAtomic(session.filePath, payload, transition.effectivePassword, {
       cipher: session.cipherName,
       keyFilePath: session.keyFilePath,
       hardwareSlot: null,
     });
     removeLegacyHardwareSlotFile(session.filePath);
     session.dirty = false;
-    return getPublicState();
+    return { ...getPublicState(), backupPath };
   }
 
   const enrolled = await enrollHardwareKey({
@@ -668,12 +681,13 @@ ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, curre
   });
 
   if (authMode === 'hardware_passwordless') {
-    const currentEffectivePwd = memoryGuard.unprotectToString(session.masterPasswordEnvelope);
+    const backupPath = createVaultAuthBackup(session.filePath);
     const wrappedSecretB64 = await wrapSecretForHardwareSlot(
-      currentEffectivePwd,
+      transition.effectivePassword,
       enrolled.credentialIdB64,
       enrolled.publicKeySpkiB64
     );
+    session.masterPasswordEnvelope = memoryGuard.protectString(transition.effectivePassword);
     session.hardwareSlot = {
       version: 1,
       authMode: 'hardware_passwordless',
@@ -681,18 +695,17 @@ ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, curre
       wrappedSecretB64,
     };
     const payload = exportVaultPayloadForDisk();
-    saveVaultFileAtomic(session.filePath, payload, currentEffectivePwd, {
+    saveVaultFileAtomic(session.filePath, payload, transition.effectivePassword, {
       cipher: session.cipherName,
       keyFilePath: session.keyFilePath,
       hardwareSlot: session.hardwareSlot,
     });
     session.dirty = false;
+    return { ...getPublicState(), backupPath };
   } else if (authMode === 'hardware_2fa') {
-    if (!currentMasterPassword || currentMasterPassword.length < 4) {
-      throw new Error('Ingrese su contraseña maestra para vincularla en modo Doble Factor (2FA).');
-    }
+    const backupPath = createVaultAuthBackup(session.filePath);
     const hwFactorHex = crypto.randomBytes(32).toString('hex');
-    const newEffectivePwd = combinePasswordAndHardwareFactor(currentMasterPassword, hwFactorHex);
+    const newEffectivePwd = combinePasswordAndHardwareFactor(transition.effectivePassword, hwFactorHex);
     session.masterPasswordEnvelope = memoryGuard.protectString(newEffectivePwd);
 
     const wrappedSecretB64 = await wrapSecretForHardwareSlot(
@@ -714,6 +727,7 @@ ipcMain.handle('hardware:configure', async (_evt, { authMode, deviceLabel, curre
       hardwareSlot: session.hardwareSlot,
     });
     session.dirty = false;
+    return { ...getPublicState(), backupPath };
   }
 
   return getPublicState();
@@ -727,6 +741,7 @@ ipcMain.handle('hardware:remove', () => {
   if (existingSlot && existingSlot.authMode === 'hardware_2fa') {
     throw new Error('Para pasar de Doble Factor (2FA) a Solo Contraseña, use la opción "Solo Contraseña" en el modal de Llave Física e ingrese su contraseña maestra.');
   }
+  createVaultAuthBackup(session.filePath);
   session.hardwareSlot = null;
   const payload = exportVaultPayloadForDisk();
   const pwdPlain = memoryGuard.unprotectToString(session.masterPasswordEnvelope);
